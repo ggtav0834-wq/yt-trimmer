@@ -37,8 +37,58 @@ WORK_DIR.mkdir(parents=True, exist_ok=True)
 _COOKIES_SOURCE = os.getenv("COOKIES_FILE", "/etc/secrets/cookies.txt")
 COOKIES_FILE = "/tmp/yt-trim/cookies.txt"
 
+def _normalize_cookies(src: str, dst: str) -> int:
+    """
+    Rebuild a clean Netscape cookies file from whatever was pasted.
+    Phones often turn the TAB separators into spaces (or drop line breaks),
+    which makes yt-dlp reject the file. Each record has 7 fields:
+    domain, flag, path, secure, expiry, name, value.
+    Returns the number of cookie rows written.
+    """
+    raw = Path(src).read_text(encoding="utf-8", errors="ignore")
+    # drop the standard header comments even if line breaks were lost
+    raw = re.sub(r"#\s*Netscape HTTP Cookie File", " ", raw)
+    raw = re.sub(r"#\s*https?://curl\.haxx\.se/\S+", " ", raw)
+    raw = re.sub(r"#\s*This is a generated file!\s*Do not edit\.", " ", raw)
+    tokens: list[str] = []
+    for line in raw.replace("\r", "\n").split("\n"):
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("#") and not s.startswith("#HttpOnly_"):
+            continue
+        tokens.extend(s.split())
+
+    def is_start(k: int) -> bool:
+        return (
+            k + 3 < len(tokens)
+            and tokens[k + 1] in ("TRUE", "FALSE")
+            and tokens[k + 2].startswith("/")
+            and tokens[k + 3] in ("TRUE", "FALSE")
+        )
+
+    starts = [k for k in range(len(tokens)) if is_start(k)]
+    rows = []
+    for idx, s_i in enumerate(starts):
+        e_i = starts[idx + 1] if idx + 1 < len(starts) else len(tokens)
+        rec = tokens[s_i:e_i]
+        if len(rec) < 6:
+            continue
+        value = " ".join(rec[6:])
+        rows.append("\t".join(rec[:6] + [value]))
+
+    with open(dst, "w", encoding="utf-8", newline="\n") as f:
+        f.write("# Netscape HTTP Cookie File\n")
+        f.write("\n".join(rows) + ("\n" if rows else ""))
+    return len(rows)
+
+
+COOKIES_ROWS = 0
 if Path(_COOKIES_SOURCE).exists():
-    shutil.copy2(_COOKIES_SOURCE, COOKIES_FILE)
+    try:
+        COOKIES_ROWS = _normalize_cookies(_COOKIES_SOURCE, COOKIES_FILE)
+    except Exception:
+        shutil.copy2(_COOKIES_SOURCE, COOKIES_FILE)
 
 JOBS: dict[str, dict] = {}
 
@@ -178,6 +228,7 @@ def health():
         "yt_dlp":       True,
         "js_runtime":   detect_js_runtime(),
         "cookies_file": Path(COOKIES_FILE).exists(),
+        "cookies_rows": COOKIES_ROWS,
     }
 
 
