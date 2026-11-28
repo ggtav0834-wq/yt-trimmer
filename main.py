@@ -62,9 +62,9 @@ def _normalize_cookies(src: str, dst: str) -> int:
     def is_start(k: int) -> bool:
         return (
             k + 3 < len(tokens)
-            and tokens[k + 1] in ("TRUE", "FALSE")
+            and tokens[k + 1].upper() in ("TRUE", "FALSE")
             and tokens[k + 2].startswith("/")
-            and tokens[k + 3] in ("TRUE", "FALSE")
+            and tokens[k + 3].upper() in ("TRUE", "FALSE")
         )
 
     starts = [k for k in range(len(tokens)) if is_start(k)]
@@ -75,7 +75,10 @@ def _normalize_cookies(src: str, dst: str) -> int:
         if len(rec) < 6:
             continue
         value = " ".join(rec[6:])
-        rows.append("\t".join(rec[:6] + [value]))
+        head = rec[:6]
+        head[1] = head[1].upper()
+        head[3] = head[3].upper()
+        rows.append("\t".join(head + [value]))
 
     with open(dst, "w", encoding="utf-8", newline="\n") as f:
         f.write("# Netscape HTTP Cookie File\n")
@@ -229,6 +232,45 @@ def health():
         "js_runtime":   detect_js_runtime(),
         "cookies_file": Path(COOKIES_FILE).exists(),
         "cookies_rows": COOKIES_ROWS,
+    }
+
+
+@app.get("/debug/cookies")
+def debug_cookies():
+    """Structure-only report about the secret cookies file. Never returns values."""
+    src = Path(_COOKIES_SOURCE)
+    if not src.exists():
+        return {"source_exists": False}
+    raw = src.read_text(encoding="utf-8", errors="ignore")
+    lines = [l for l in raw.replace("\r", "\n").split("\n") if l.strip()]
+    first = lines[0].strip() if lines else ""
+    data_tokens = []
+    for l in lines:
+        t = l.strip()
+        if t.startswith("#") and not t.startswith("#HttpOnly_"):
+            continue
+        data_tokens.extend(t.split())
+    shape = []
+    for tok in data_tokens[:8]:
+        if tok.upper() in ("TRUE", "FALSE"):
+            shape.append(tok.upper())
+        elif tok.startswith(".") and len(tok) <= 30:
+            shape.append(tok)          # a domain such as .youtube.com
+        elif tok.startswith("/"):
+            shape.append("/")
+        elif tok.isdigit():
+            shape.append("<digits>")
+        else:
+            shape.append(f"<text len={len(tok)}>")
+    return {
+        "source_exists": True,
+        "bytes": len(raw.encode("utf-8")),
+        "non_empty_lines": len(lines),
+        "tabs": raw.count("\t"),
+        "first_line": first[:40] if first.startswith("#") else "<not a comment>",
+        "data_tokens": len(data_tokens),
+        "first_tokens_shape": shape,
+        "rows_loaded": COOKIES_ROWS,
     }
 
 
